@@ -4,7 +4,7 @@
     <xacro:include filename="$(find cu_ur5e_description)/urdf/table.urdf.xacro" />
 
     <material name="wall_gray">
-        <color rgba="0.7 0.7 0.7 1"/>
+        <color rgba="0.7 0.7 0.7 0.3"/>
     </material>
 
     <material name="clearance_volume">
@@ -12,13 +12,6 @@
     </material>
 
     <link name="wall_indent">
-        <visual>
-            <geometry>
-                <box size="0.18 0.74 2.0"/>
-            </geometry>
-            <origin xyz="0 0 0" rpy="0 0 0"/>
-            <material name="wall_gray"/>
-        </visual>
         <collision>
             <geometry>
                 <box size="0.18 0.74 2.0"/>
@@ -33,13 +26,6 @@
     </joint>
 
     <link name="wall">
-        <visual>
-            <geometry>
-                <box size="0.1 4.5 2.0"/>
-            </geometry>
-            <origin xyz="-0.235 0 1.0" rpy="0 0 0"/>
-            <material name="wall_gray"/>
-        </visual>
         <collision>
             <geometry>
                 <box size="0.1 4.0 2.0"/>
