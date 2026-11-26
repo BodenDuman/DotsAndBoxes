@@ -80,3 +80,32 @@ Option 3 (ArUco) — camera finds the board automatically	Option 1 (Kinematic te
 ArUco is the best choice for today because you can test it right now without the pen holder, and it gives you a reusable calibration that works every session regardless of where the board is placed.
 
 Want me to write the ArUco board detection script?
+
+rosrun moveit_commander moveit_commander_cmdline.py 
+[INFO] [1795705194.760090596]: Loading robot model 'cu_ur5e'...
+[INFO] [1795705194.761095592]: No root/virtual joint specified in SRDF. Assuming fixed joint
+
+Waiting for commands. Type 'help' to get a list of known commands.
+
+> use arm
+gr[INFO] [1795705199.245822519]: Ready to take commands for planning group arm.
+OK
+arm> group_state 
+    <group_state name="custom_state" group="arm">
+        <joint name="arm_shoulder_pan_joint" value="-3.153437916432516"/>
+        <joint name="arm_shoulder_lift_joint" value="-1.8015791378416957"/>
+        <joint name="arm_elbow_joint" value="-2.391327142715454"/>
+        <joint name="arm_wrist_1_joint" value="-2.0962563953795375"/>
+        <joint name="arm_wrist_2_joint" value="-1.557936970387594"/>
+        <joint name="arm_wrist_3_joint" value="-8.231798280888825e-05"/>
+    </group_state>
+arm> group_state 
+    <group_state name="custom_state" group="arm">
+        <joint name="arm_shoulder_pan_joint" value="-3.1589465777026575"/>
+        <joint name="arm_shoulder_lift_joint" value="-2.5266524753966273"/>
+        <joint name="arm_elbow_joint" value="-1.567094326019287"/>
+        <joint name="arm_wrist_1_joint" value="-0.6557157796672364"/>
+        <joint name="arm_wrist_2_joint" value="-1.5711000601397913"/>
+        <joint name="arm_wrist_3_joint" value="-0.006222073231832326"/>
+    </group_state>
+arm> 

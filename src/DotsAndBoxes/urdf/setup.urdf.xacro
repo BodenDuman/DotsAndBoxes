@@ -83,41 +83,15 @@
         <origin xyz="-0.29 ${0.4+0.45} 0.0" rpy="0 0 0"/>
     </joint>
 
-    <xacro:property name="tripod_height" value="1.45"/>
-    <link name="tripod">
-        <visual>
-            <geometry>
-                <cylinder length="${tripod_height}" radius="0.15"/>
-                <origin xyz="0 0 0" rpy="0 0 0"/>
-            </geometry>
-            <material name="mount_gray" />
-        </visual>
-        <collision>
-            <geometry>
-                <cylinder length="${tripod_height}" radius="0.15"/>
-            </geometry>
-            <origin xyz="0 0 0" rpy="0 0 0"/>
-        </collision>
-    </link>
-
-    <joint name="base_to_tripod" type="fixed">
-        <parent link="base"/>
-        <child link="tripod"/>
-        <origin xyz="-0.4 -0.5 ${tripod_height/2}" rpy="0 0 0"/>
-    </joint>
-
     <!-- ===================================================================== -->
     <!-- CAMERA RIG (boom-mounted RealSense over the board)                    -->
     <!-- All values are estimates from tape measurements — tune in RViz.       -->
     <!--   +X = forward toward board,  +Y = left,  +Z = up (robot base frame)  -->
     <!-- ===================================================================== -->
 
-    <xacro:property name="cam_head_x"  value="0.54"/>   <!-- middle of table length (depth) -->
-    <xacro:property name="cam_head_y"  value="-0.26"/>  <!-- 65cm in from table's right edge -->
-    <xacro:property name="cam_head_z"  value="1.60"/>   <!-- 160 cm from ground -->
-
-    <xacro:property name="cam_stand_y" value="-1.31"/>  <!-- pole: 40cm right of table edge -->
-    <xacro:property name="cam_stand_h" value="1.70"/>   <!-- pole height -->
+    <xacro:property name="cam_stand_x" value="0.54"/>
+    <xacro:property name="cam_stand_y" value="-0.95"/>  
+    <xacro:property name="cam_stand_h" value="1.45"/>   <!-- pole height -->
 
     <material name="camera_black">
         <color rgba="0.1 0.1 0.1 1"/>
@@ -127,65 +101,65 @@
     <link name="cam_pole">
         <visual>
             <geometry>
-                <cylinder length="${cam_stand_h}" radius="0.02"/>
+                <cylinder length="${cam_stand_h+.2}" radius="0.03"/>
             </geometry>
-            <origin xyz="0 0 0" rpy="0 0 0"/>
+            <origin xyz="0 0 ${0+.1}" rpy="0 0 0"/>
             <material name="camera_black"/>
         </visual>
         <collision>
             <geometry>
-                <cylinder length="${cam_stand_h}" radius="0.03"/>
+                <cylinder length="${cam_stand_h}" radius="0.20"/>
             </geometry>
             <origin xyz="0 0 0" rpy="0 0 0"/>
         </collision>
     </link>
-    <joint name="base_to_cam_pole" type="fixed">
-        <parent link="base"/>
+    <joint name="table_to_cam_pole" type="fixed">
+        <parent link="table"/>
         <child link="cam_pole"/>
-        <origin xyz="${cam_head_x} ${cam_stand_y} ${cam_stand_h/2}" rpy="0 0 0"/>
+        <origin xyz="0 ${-1.60/2} ${cam_stand_h/2}" rpy="0 0 0"/>
     </joint>
 
     <!-- Horizontal boom arm reaching from pole to the camera head -->
     <link name="cam_boom">
         <visual>
             <geometry>
-                <box size="0.03 ${cam_head_y - cam_stand_y} 0.03"/>
+                <box size="0.10 0.9 0.04"/>
             </geometry>
             <origin xyz="0 0 0" rpy="0 0 0"/>
             <material name="camera_black"/>
         </visual>
         <collision>
             <geometry>
-                <box size="0.04 ${cam_head_y - cam_stand_y} 0.04"/>
+                <box size=" 0.40 1.10 0.40 "/>
             </geometry>
             <origin xyz="0 0 0" rpy="0 0 0"/>
         </collision>
     </link>
-    <joint name="base_to_cam_boom" type="fixed">
-        <parent link="base"/>
+    <joint name="cam_pole_to_cam_boom" type="fixed">
+        <parent link="cam_pole"/>
         <child link="cam_boom"/>
-        <origin xyz="${cam_head_x} ${(cam_head_y + cam_stand_y)/2} ${cam_head_z}" rpy="0 0 0"/>
+        <origin xyz="0 ${1.10/2 - 0.3} ${cam_stand_h/2 + 0.40/2}" rpy="0 0 0"/>
     </joint>
 
-    <!-- Camera head (RealSense body) pointing down at the board -->
-    <link name="camera_link">
+    </link name="end_effector">
         <visual>
             <geometry>
-                <box size="0.09 0.025 0.06"/>
+                <cylinder length="0.025" radius="0.03"/>
             </geometry>
-            <origin xyz="0 0 0" rpy="0 0 0"/>
+            <origin xyz="0.39 -0.13 0.93" rpy="0 0 0"/>
             <material name="camera_black"/>
         </visual>
         <collision>
             <geometry>
-                <box size="0.11 0.04 0.08"/>
+                <cylinder length="0.025" radius="0.03"/>
             </geometry>
-            <origin xyz="0 0 0" rpy="0 0 0"/>
+            <origin xyz="0.39 -0.13 0.93" />
         </collision>
     </link>
-    <joint name="base_to_camera" type="fixed">
-        <parent link="base"/>
-        <child link="camera_link"/>
-        <origin xyz="${cam_head_x} ${cam_head_y} ${cam_head_z}" rpy="0 0 0"/>
+    <joint name="end_effector_to_arm_ee_adapter" type="fixed">
+        <parent link="arm_ee_adapter"/>
+        <child link="end_effector"/>
+        <origin xyz="0.39 -0.13 0.93" rpy="0 0 0"/>
     </joint>
+
 </robot>

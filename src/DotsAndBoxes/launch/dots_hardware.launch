@@ -23,18 +23,9 @@
         <arg name="stopped_controllers" value="twist_controller" />
     </include>
 
-    <include file="$(find cu_ur5e_moveit_config)/launch/move_group.launch" />
+    <include file="$(find cu_ur5e_dots_and_boxes_moveit_config)/launch/move_group.launch" />
 
     <node name="moveit_by_name" pkg="moveit_by_name" type="moveit_by_name" />
-
-    <node name="zoned_twist_filter" pkg="cu_zoned_twist" type="zoned_twist_filter">
-<rosparam>
-zoned_link: "arm_tool0"
-zone_frame: "table_top"
-zone_min: [-0.2, -0.3, 0.07]
-zone_max: [0.2, 0.3, 0.25]
-</rosparam>
-    </node>
 
     <include file="$(arg bringup)/launch/cam.launch" />
 
