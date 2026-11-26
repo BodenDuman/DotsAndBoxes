@@ -1,0 +1,11 @@
+moveit_setup_assistant_config:
+  URDF:
+    package: cu_ur5e_description
+    relative_path: robots/basic_setup.urdf.xacro
+    xacro_args: ""
+  SRDF:
+    relative_path: config/cu_ur5e.srdf
+  CONFIG:
+    author_name: Michael Goerner
+    author_email: migoerner@constructor.uni
+    generated_timestamp: 1750840208
