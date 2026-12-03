@@ -32,7 +32,6 @@ def ask(prompt):
 
 class HoverTest:
     def __init__(self):
-        moveit_commander.roscpp_initialize(sys.argv)
         rospy.init_node("hover_test")
 
         self.board = BoardFrame(rospy.get_param("~config_dir",

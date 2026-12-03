@@ -10,13 +10,10 @@
     <!--CHAINS: When a chain is specified, all the links along the chain (including endpoints) are included in the group. Additionally, all the joints that are parents to included links are also included. This means that joints along the chain and the parent joint of the base link are included in the group-->
     <!--SUBGROUPS: Groups can also be formed by referencing to already defined group names-->
     <group name="arm">
-        <chain base_link="arm_base_link" tip_link="arm_tool0"/>
+        <chain base_link="arm_base_link" tip_link="pen_tip"/>
     </group>
     <group name="arm_local">
-        <chain base_link="arm_base_link" tip_link="arm_tool0"/>
-    </group>
-    <group name="tool">
-        <link name="arm_tool0"/>
+        <chain base_link="arm_base_link" tip_link="pen_tip"/>
     </group>
     <!--GROUP STATES: Purpose: Define a named state for a particular group, in terms of joint values. This is useful to define states like 'folded arms'-->
     <group_state name="home" group="arm">
@@ -57,7 +54,6 @@
 
 
     <!--END EFFECTOR: Purpose: Represent information about an end effector.-->
-    <end_effector name="tool" parent_link="arm_tool0" group="tool" parent_group="arm"/>
     <!--DISABLE COLLISIONS: By default it is assumed that any link of the robot could potentially come into collision with any other link in the robot. This tag disables collision checking between a specified pair of links. -->
     <disable_collisions link1="arm_base_link_inertia" link2="arm_shoulder_link" reason="Adjacent"/>
     <disable_collisions link1="arm_base_link_inertia" link2="mount" reason="Adjacent"/>
@@ -96,6 +92,20 @@
     <disable_collisions link1="wall" link2="wall_indent" reason="User"/>
     <disable_collisions link1="cam_boom" link2="cam_pole" reason="User"/>
     <disable_collisions link1="cam_pole" link2="table" reason="User"/>
+    <disable_collisions link1="arm_flange_safety" link2="arm_forearm_link" reason="User"/>
+    <disable_collisions link1="arm_ee_adapter" link2="new_end_effector" reason="Adjacent"/>
+    <disable_collisions link1="arm_wrist_3_link" link2="new_end_effector" reason="Adjacent"/>
+    <disable_collisions link1="arm_flange_safety" link2="new_end_effector" reason="Adjacent"/>
+    <disable_collisions link1="new_end_effector" link2="pen_holder" reason="Adjacent"/>
+    <disable_collisions link1="arm_ee_adapter" link2="pen_holder" reason="Adjacent"/>
+    <disable_collisions link1="arm_wrist_3_link" link2="pen_holder" reason="Adjacent"/>
+    <disable_collisions link1="arm_flange_safety" link2="pen_holder" reason="Adjacent"/>
+    <disable_collisions link1="pen_holder" link2="pen_nib" reason="Adjacent"/>
+    <disable_collisions link1="arm_flange_safety" link2="pen_nib" reason="Adjacent"/>
+    <disable_collisions link1="arm_ee_adapter" link2="pen_nib" reason="Adjacent"/>
+    <disable_collisions link1="arm_wrist_3_link" link2="pen_nib" reason="Adjacent"/>
+    <disable_collisions link1="new_end_effector" link2="pen_nib" reason="Adjacent"/>
+    <disable_collisions link1="pen_nib" link2="table" reason="User"/>
+    <disable_collisions link1="pen_nib" link2="table_top" reason="User"/>
 
-</robot>
 </robot>
