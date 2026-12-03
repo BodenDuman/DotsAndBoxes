@@ -1,19 +1,28 @@
 #!/usr/bin/env python3
 """
-game_logic.py — Dots and Boxes game state + Minimax AI (ROS node).
+game_node.py — Dots and Boxes game state + Minimax AI (ROS node).
 
-Board: 3x3 boxes (4x4 dots), 24 edges total.
+Board: 4x4 boxes (5x5 dots), 40 edges total.
+
+Turn flow:  human draws -> vision_node /human_move -> robot thinks -> /robot_move (one
+message per edge, several if the robot completes boxes) -> move_robot draws them ->
+/robot_done -> turn goes back to the human. /game_state "turn" is the single source of
+truth for whose turn it is ("human", "robot", "over"); vision only looks while "human".
 
 Topics:
   Sub: /human_move  std_msgs/String  JSON {"r1":0,"c1":0,"r2":0,"c2":1}
+  Sub: /robot_done  std_msgs/String  (from move_robot)
   Pub: /robot_move  std_msgs/String  JSON {"r1":0,"c1":0,"r2":0,"c2":1}
-  Pub: /game_state  std_msgs/String  JSON full board state
+  Pub: /game_state  std_msgs/String  JSON full board state (latched)
 
 Params:
-  ~max_depth  (int, default 10)  Minimax search depth
+  ~max_depth  (int, default 10)    deepest Minimax search
+  ~think_s    (float, default 3.0) time budget per robot move (iterative deepening)
 """
 
 import json
+import time
+
 import rospy
 from std_msgs.msg import String
 
@@ -31,7 +40,7 @@ def _make_all_edges():
             edges.append((r, c, r + 1, c))
     return tuple(edges)
 
-ALL_EDGES = _make_all_edges()          # 24 edges in fixed order
+ALL_EDGES = _make_all_edges()          # 40 edges in fixed order
 
 BOX_EDGES = {
     (r, c): [
@@ -80,7 +89,16 @@ def edge_to_dict(e):
 
 # ── Minimax with alpha-beta pruning ──────────────────────────────────────────
 
+class _Timeout(Exception):
+    pass
+
+
+_deadline = [float("inf")]
+
+
 def _minimax(claimed, r_score, h_score, is_robot, alpha, beta, depth, max_depth):
+    if time.monotonic() > _deadline[0]:
+        raise _Timeout()
     available = [e for e in ALL_EDGES if e not in claimed]
     if not available or depth >= max_depth:
         return r_score - h_score
@@ -115,8 +133,7 @@ def _minimax(claimed, r_score, h_score, is_robot, alpha, beta, depth, max_depth)
         return best
 
 
-def best_move(claimed, r_score, h_score, max_depth=10):
-    """Return the best edge for the robot to play."""
+def _best_at_depth(claimed, r_score, h_score, max_depth):
     available = _order_moves(
         [e for e in ALL_EDGES if e not in claimed], claimed
     )
@@ -134,6 +151,23 @@ def best_move(claimed, r_score, h_score, max_depth=10):
             best_edge = edge
 
     return best_edge
+
+
+def best_move(claimed, r_score, h_score, max_depth=10, think_s=3.0):
+    """Best edge for the robot: search depth 1, 2, 3, ... until the time budget is
+    used up, and keep the answer of the deepest search that finished."""
+    remaining = len(ALL_EDGES) - len(claimed)
+    best_edge, reached = None, 0
+    _deadline[0] = time.monotonic() + think_s
+    try:
+        for depth in range(1, min(max_depth, remaining) + 1):
+            best_edge = _best_at_depth(claimed, r_score, h_score, depth)
+            reached = depth
+    except _Timeout:
+        pass
+    finally:
+        _deadline[0] = float("inf")
+    return best_edge, reached
 
 # ── Game state ────────────────────────────────────────────────────────────────
 
@@ -172,8 +206,9 @@ class GameState:
             return "human"
         return "draw"
 
-    def to_dict(self):
+    def to_dict(self, turn):
         return {
+            "turn":      turn,
             "r_score":   self.r_score,
             "h_score":   self.h_score,
             "r_edges":   [list(e) for e in self.r_edges],
@@ -187,71 +222,89 @@ class GameState:
 class GameLogicNode:
     def __init__(self):
         rospy.init_node("game_logic_node")
-        self.state      = GameState()
-        self.robot_turn = False        # human always goes first
-        self.max_depth  = rospy.get_param("~max_depth", 10)
+        self.state     = GameState()
+        self.turn      = "human"           # human always goes first
+        self.max_depth = rospy.get_param("~max_depth", 10)
+        self.think_s   = rospy.get_param("~think_s", 3.0)
 
-        self.pub_move  = rospy.Publisher("/robot_move", String, queue_size=1)
-        self.pub_state = rospy.Publisher("/game_state", String, queue_size=1)
+        self.pub_move  = rospy.Publisher("/robot_move", String, queue_size=10)
+        self.pub_state = rospy.Publisher("/game_state", String, queue_size=10, latch=True)
         rospy.Subscriber("/human_move", String, self._on_human_move)
+        rospy.Subscriber("/robot_done", String, self._on_robot_done)
 
-        rospy.loginfo("Game logic ready — human goes first.")
-        rospy.loginfo("Board: %dx%d boxes, max_depth=%d", ROWS, COLS, self.max_depth)
+        rospy.loginfo("Board: %dx%d boxes, max_depth=%d, think %.1f s",
+                      ROWS, COLS, self.max_depth, self.think_s)
+        rospy.sleep(0.5)                   # let subscribers connect
+        self._publish_state()
+        rospy.loginfo("Game ready - human goes first.")
 
     def _publish_state(self):
-        self.pub_state.publish(json.dumps(self.state.to_dict()))
+        self.pub_state.publish(json.dumps(self.state.to_dict(self.turn)))
+
+    def _announce_end(self):
+        rospy.loginfo("Game over — winner: %s  (robot %d vs human %d)",
+                      self.state.winner(), self.state.r_score, self.state.h_score)
 
     def _do_robot_turn(self):
-        edge = best_move(frozenset(self.state.claimed),
-                         self.state.r_score, self.state.h_score,
-                         self.max_depth)
-        nb = self.state.apply(edge, is_robot=True)
-        rospy.loginfo("Robot plays %s  (boxes scored: %d)", edge_to_dict(edge), nb)
-        self.pub_move.publish(json.dumps(edge_to_dict(edge)))
+        """Plays until the robot stops scoring. Turn stays 'robot' until /robot_done."""
+        while True:
+            t = time.monotonic()
+            edge, depth = best_move(frozenset(self.state.claimed),
+                                    self.state.r_score, self.state.h_score,
+                                    self.max_depth, self.think_s)
+            nb = self.state.apply(edge, is_robot=True)
+            rospy.loginfo("Robot plays %s  (boxes: %d, depth %d, %.1f s)",
+                          edge_to_dict(edge), nb, depth, time.monotonic() - t)
+            self.pub_move.publish(json.dumps(edge_to_dict(edge)))
+            if nb == 0 or self.state.is_over():
+                break
+        self._publish_state()              # turn == "robot" while it draws
+
+    def _on_robot_done(self, msg):
+        if self.turn != "robot":
+            rospy.logwarn("Got /robot_done but it is not the robot's turn - ignored.")
+            return
+        if self.state.is_over():
+            self.turn = "over"
+            self._announce_end()
+        else:
+            self.turn = "human"
+            rospy.loginfo("Robot finished drawing - human's turn.")
         self._publish_state()
 
-        if self.state.is_over():
-            rospy.loginfo("Game over — winner: %s  (%d vs %d)",
-                          self.state.winner(), self.state.r_score, self.state.h_score)
-            return
-
-        if nb > 0:
-            self._do_robot_turn()      # robot completed a box, goes again
-        else:
-            self.robot_turn = False
-
     def _on_human_move(self, msg):
-        if self.robot_turn:
-            rospy.logwarn("Ignoring human move — it is the robot's turn.")
-            return
-        if self.state.is_over():
-            rospy.logwarn("Game is already over.")
+        if self.turn != "human":
+            rospy.logwarn("Ignoring human move — it is not the human's turn (%s).", self.turn)
+            self._publish_state()
             return
 
         try:
             edge = edge_from_dict(json.loads(msg.data))
         except (KeyError, ValueError) as exc:
             rospy.logerr("Bad /human_move message: %s", exc)
+            self._publish_state()
             return
 
         nb = self.state.apply(edge, is_robot=False)
         if nb == -1:
             rospy.logwarn("Edge %s is already claimed.", edge)
+            self._publish_state()
             return
-
-        rospy.loginfo("Human plays %s  (boxes scored: %d)", edge_to_dict(edge), nb)
-        self._publish_state()
+        rospy.loginfo("Human plays %s  (boxes: %d)", edge_to_dict(edge), nb)
 
         if self.state.is_over():
-            rospy.loginfo("Game over — winner: %s  (%d vs %d)",
-                          self.state.winner(), self.state.r_score, self.state.h_score)
+            self.turn = "over"
+            self._publish_state()
+            self._announce_end()
             return
 
         if nb > 0:
             rospy.loginfo("Human completed a box — play again!")
-            return                     # stay in human turn
+            self._publish_state()          # still "human": vision keeps watching
+            return
 
-        self.robot_turn = True
+        self.turn = "robot"
+        self._publish_state()
         self._do_robot_turn()
 
     def spin(self):

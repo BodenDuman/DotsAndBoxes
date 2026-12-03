@@ -1,111 +1,139 @@
-# DotsAndBoxes
+# DotsAndBoxes — UR5e plays Dots and Boxes
 
-vision_node.py
-  → Only watches the camera
-  → Detects which line was drawn
-  → Publishes /human_move
-  → Knows nothing about whose turn it is
+A human plays Dots and Boxes against a UR5e on paper:
 
-game_orchestrator.py  
-  → Manages turns (human turn / robot turn)
-  → Tells vision node when to watch and when to pause
-  → Passes moves to game_node.py
-  → Knows nothing about camera or robot arm
+1. The camera sees the line the human drew.
+2. Minimax picks the robot's move.
+3. The robot draws its line with a marker.
 
-game_node.py
-  → Runs Minimax to pick best move
-  → Publishes /robot_move
-  → Knows nothing about camera or arm
+Board: **4×4 boxes = 5×5 dots, 40 edges**. The human always goes first.
 
-move_robot.py
-  → Receives /robot_move
-  → Controls the UR5e arm via MoveIt
-  → Draws the line physically
-  → Publishes /robot_done when finished
+> ⚠️ **Safety:** Only a person standing at the robot starts nodes that move it. Keep a hand on the e-stop. Never kill `rosmaster`/`roscore`, because it keeps the robot connection up.
 
-  3. Board Position Calibration via Kinematic Teaching
-Yes — your idea is exactly right. This is called workpiece frame calibration (or TCP-to-workpiece). Here's how it works:
+---
 
-The idea:
+## Packages
 
-Jog the robot arm so the tip touches each of the 4 corner dots of the paper board
-At each corner, record the TCP position (x, y, z) in the robot base frame (MoveIt gives you this)
-From 4 points you can compute the full board coordinate frame — origin, X-axis, Y-axis, Z-axis (the normal)
-All 25 dot positions can then be computed from this frame using your known grid spacing
-Why it works:
-The robot's forward kinematics tell you exactly where the tip is in 3D space. 4 coplanar points define a plane + orientation. Once you have the board's frame, any point on it is board_origin + col * x_step + row * y_step.
+| Package | What it contains |
+|---|---|
+| `src/DotsAndBoxes` | Our URDF (camera rig, pen), launch files, RViz config, game, vision, robot and calibration scripts, and `config/` (calibration results) |
+| `src/cu_ur5e_dots_and_boxes_moveit_config` | Our MoveIt config: SRDF with named poses (`home`, `ready`, `ready_pen`, `setup_position`) and collision exceptions for the pen |
 
-How to do it practically:
+## How the nodes talk
 
+```
+ camera ──► vision_node ──/human_move──► game_node ──/robot_move──► move_robot ──► UR5e
+               ▲                          │   ▲                         │
+               └──────── /game_state ─────┘   └──────── /robot_done ────┘
+```
 
-# Jog robot to corner 1, then read the TCP pose:
-rostopic echo /tf  # or use MoveIt's get_current_pose()
-A script will:
+| Node | Job |
+|---|---|
+| `game_node.py` | Holds the board and score and decides **whose turn it is**: `/game_state` field `turn` = `human` / `robot` / `over`. Picks the robot's move with Minimax (time-limited, `~think_s` = 3 s). The turn only goes back to `human` after `/robot_done`. |
+| `vision_node.py` | Looks for a new line **only while `turn == human`**. Every edge in `/game_state` counts as already drawn, so the robot's lines are never reported as the human's. A new line must stay the same for `~stable_s` (1 s). A hand over the board, which looks like several new lines, is ignored. |
+| `move_robot.py` | For each `/robot_move`, it hovers above dot A, lowers the pen, draws a straight line to dot B, and lifts. If the robot completed a box, the next moves follow right away. It then parks out of the camera view and publishes `/robot_done`. |
 
-Let you jog to each corner and press Enter to record
-Compute the board frame from the 4 points
-Save the board's origin + axes to a YAML file
-move_robot.py then uses this YAML to convert grid (row, col) → robot (x, y, z)
-This replaces the need for a fixed known table position — it works wherever you put the board.
+Edge message format (JSON in `std_msgs/String`): `{"r1":0,"c1":0,"r2":0,"c2":1}`, where `(row, col)` is a dot and dot `(0,0)` is the top-left dot in the camera board view.
 
-ere are all practical options for your setup:
+If the human completes a box, the turn stays `human`. If the robot completes a box, it plays again before `/robot_done`.
 
-Option 1 — Kinematic Teaching (already described)
-Jog robot tip to 4 corners → record TCP → compute board frame.
+---
 
-Pro: Very accurate, works anywhere you place the board.
-Con: Needs the pen holder to be attached (tip must be at the board surface).
+## 1. Start the robot (terminal 1)
 
-Option 2 — Manual Measurement (simplest)
-Measure the board position with a ruler relative to the robot base. Hardcode (x, y, z) of the board origin in a YAML file.
+```bash
+source ~/ros/devel/setup.bash
+roslaunch DotsAndBoxes dots_hardware.launch
+```
 
-Pro: No scripts needed, works right now.
-Con: Error-prone (~1-2cm off), must redo every time the board moves.
+- Use this **instead of** the lab's `cu_ur5e_bringup hardware.launch`, never together with it. Two launches with the same node names kill each other's nodes.
+- It loads our URDF (camera rig, pen holder, nib), so MoveIt avoids the camera. It also starts the UR driver, MoveIt with our SRDF, the camera (`/cam/color/image_raw`) and our RViz.
+- On the teach pendant, the robot must be **running in remote control**. Otherwise you get `Controller is not running`.
+- After changing the URDF or the SRDF, restart this launch so MoveIt reloads them.
 
-Option 3 — ArUco Markers (most automatic)
-Stick ArUco marker stickers on the 4 corners of the board. The camera detects them, computes the board's exact pose automatically every run — no robot touching needed.
+## 2. Calibration (redo after moving the board, the camera, or the pen)
 
-Pro: Works even without the pen holder. Camera already running. Board can move freely.
-Con: Need to print/buy ArUco stickers. Requires camera-to-robot transform (hand-eye calibration).
+Run these in order. The results are saved in `src/DotsAndBoxes/config/`.
 
-Option 4 — Hand-Eye Calibration (full solution)
-Calibrate the exact transform between the camera frame and the robot base frame. Then the camera can locate anything — the board, ArUco markers, even the drawn lines — directly in robot coordinates.
+| Step | Command | What to do | Good result |
+|---|---|---|---|
+| Camera homography | `rosrun DotsAndBoxes homography_calibration.py` | Click the board corners | Projected dots sit on the printed dots |
+| Pen tip (TCP) | `rosrun DotsAndBoxes calibrate_tcp.py` | Hold the pen tip on one dot. Record 5 or more poses, **tilting** the pen in different directions (not just twisting) | worst error < 2 mm → `tool_offset.yaml` |
+| Board | `rosrun DotsAndBoxes calibrate_board.py` | Touch the pen tip to the corner dots shown in the camera window | GOOD, angle ≈ 90°, errors ≤ 1 mm → `board_frame.yaml` |
+| Check | `rosrun DotsAndBoxes hover_test.py` | Pen stops above each dot. Then try `_approach_mm:=0` and check that it touches the dots | ✔ |
 
-Pro: Solves everything at once. Camera can guide the robot to any visible point.
-Con: More setup work. Needs a checkerboard and a few minutes of robot motion.
+Keys in the calibration windows: **ENTER** records, **BACKSPACE** undoes, **s** solves, **q** quits.
 
-Recommendation for your situation:
-Now (no pen holder)	Later (pen holder attached)
-Option 3 (ArUco) — camera finds the board automatically	Option 1 (Kinematic teaching) — most precise for drawing
-ArUco is the best choice for today because you can test it right now without the pen holder, and it gives you a reusable calibration that works every session regardless of where the board is placed.
+If the TCP result differs from the URDF pen by more than about 5 mm, update `pen_reach` or the `0.022` holder offset in `urdf/setup.urdf.xacro`. The URDF tip is currently at about (0, −0.079, 0.045) m in `arm_tool0`.
 
-Want me to write the ArUco board detection script?
+## 3. Test each part alone
 
-rosrun moveit_commander moveit_commander_cmdline.py 
-[INFO] [1795705194.760090596]: Loading robot model 'cu_ur5e'...
-[INFO] [1795705194.761095592]: No root/virtual joint specified in SRDF. Assuming fixed joint
+**a) Robot drawing only.** This draws two edges from dot (0,0), parks, and exits:
+```bash
+rosrun DotsAndBoxes move_robot.py _test_edges:="[[0,0,0,1],[0,0,1,0]]"
+```
 
-Waiting for commands. Type 'help' to get a list of known commands.
+**b) Vision + game, without the robot:**
+```bash
+rosrun DotsAndBoxes game_node.py
+rosrun DotsAndBoxes vision_node.py _debug:=true
+```
+Draw a line. It turns **red** in the debug window, then the log shows `Human move detected`. The game then plays a robot move, which nobody draws here.
 
+## 4. Play a game (one terminal each, robot launch already running)
+
+```bash
+rosrun DotsAndBoxes game_node.py
+rosrun DotsAndBoxes vision_node.py _debug:=true
+rosrun DotsAndBoxes move_robot.py
+```
+
+`move_robot` asks for **ENTER** in its terminal before every edge and planned move. Once you trust it, add `_confirm:=false`. If the robot can't draw an edge, it asks you to draw it by hand and press ENTER, so the game stays in sync with the paper.
+
+To restart a game, use fresh paper and restart `game_node` and `vision_node`.
+
+## Parameters
+
+| Node | Param | Default | Meaning |
+|---|---|---|---|
+| move_robot | `_hover_mm` | 30 | Travel height above the paper |
+| | `_draw_mm` | 0 | Pen tip height while drawing (negative = press harder) |
+| | `_speed` / `_draw_speed` | 0.1 / 0.05 | Speed scaling for travel / for drawing |
+| | `_park` | `ready_pen` | SRDF pose to wait in. **Must keep the arm out of the camera view** |
+| | `_confirm` | true | Ask ENTER before moving |
+| vision_node | `_threshold` | 80 | Gray value counted as ink. Raise it for light ink |
+| | `_min_fraction` | 0.7 | Share of an edge that must be inked |
+| | `_stable_s` / `_settle_s` | 1.0 / 1.5 | Line must be stable this long / pause after the robot's turn |
+| | `_debug` | false | Show the board view window |
+| game_node | `_think_s` | 3.0 | Thinking time per robot move |
+| | `_max_depth` | 10 | Deepest Minimax search |
+
+## Troubleshooting
+
+| Symptom | Cause / fix |
+|---|---|
+| `START_STATE_IN_COLLISION` (pen parts) | A pen link overlaps the flange. Add a `disable_collisions` pair in `cu_ur5e.srdf`, then restart the launch |
+| `Controller is not running` | Robot is paused, protectively stopped, or not in remote control. Fix it on the pendant |
+| RViz robot doesn't match the real robot / no `/joint_states` | The driver isn't running. Start `dots_hardware.launch` |
+| Nodes die with "new node registered with same name" | Two launches started at once. Run only `dots_hardware.launch` |
+| `No module named 'board_frame'` | Scripts listed in `CMakeLists.txt` run through a wrapper in `devel/`. They must add their own folder to `sys.path` (see `move_robot.py`) |
+| Yellow `cam_* ... not part of the same tree` warnings | The camera's TF frames aren't connected to the robot's. Harmless |
+| Vision misses lines / sees lines that aren't there | Adjust `_threshold`, and check the homography with `_debug:=true` |
+
+## Tips
+
+**Save the current robot pose as a named pose** for the SRDF:
+```bash
+rosrun moveit_commander moveit_commander_cmdline.py
 > use arm
-gr[INFO] [1795705199.245822519]: Ready to take commands for planning group arm.
-OK
-arm> group_state 
-    <group_state name="custom_state" group="arm">
-        <joint name="arm_shoulder_pan_joint" value="-3.153437916432516"/>
-        <joint name="arm_shoulder_lift_joint" value="-1.8015791378416957"/>
-        <joint name="arm_elbow_joint" value="-2.391327142715454"/>
-        <joint name="arm_wrist_1_joint" value="-2.0962563953795375"/>
-        <joint name="arm_wrist_2_joint" value="-1.557936970387594"/>
-        <joint name="arm_wrist_3_joint" value="-8.231798280888825e-05"/>
-    </group_state>
-arm> group_state 
-    <group_state name="custom_state" group="arm">
-        <joint name="arm_shoulder_pan_joint" value="-3.1589465777026575"/>
-        <joint name="arm_shoulder_lift_joint" value="-2.5266524753966273"/>
-        <joint name="arm_elbow_joint" value="-1.567094326019287"/>
-        <joint name="arm_wrist_1_joint" value="-0.6557157796672364"/>
-        <joint name="arm_wrist_2_joint" value="-1.5711000601397913"/>
-        <joint name="arm_wrist_3_joint" value="-0.006222073231832326"/>
-    </group_state>
-arm> 
+arm> group_state        # prints <group_state ...> with the current joint values
+```
+Paste the output into `cu_ur5e.srdf`, rename it, and restart the launch.
+
+## Still to do
+
+- [ ] Test `move_robot.py` on the real robot (test edges first)
+- [ ] Test vision + game, and tune `_threshold`
+- [ ] Check that the park pose `ready_pen` keeps the camera view clear
+- [ ] Play a full game
+- [ ] One launch file for game + vision + robot (last step)

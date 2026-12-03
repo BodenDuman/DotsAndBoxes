@@ -141,25 +141,92 @@
         <origin xyz="0 ${1.10/2 - 0.3} ${cam_stand_h/2 + 0.40/2}" rpy="0 0 0"/>
     </joint>
 
-    </link name="end_effector">
+    <link name="new_end_effector">
         <visual>
             <geometry>
                 <cylinder length="0.025" radius="0.03"/>
             </geometry>
-            <origin xyz="0.39 -0.13 0.93" rpy="0 0 0"/>
+            <!-- <origin xyz="0.39 -0.13 0.93" rpy="0 0 0"/> -->
+            <origin xyz="0 0 0" rpy="0 0 0"/>
             <material name="camera_black"/>
         </visual>
         <collision>
             <geometry>
                 <cylinder length="0.025" radius="0.03"/>
             </geometry>
-            <origin xyz="0.39 -0.13 0.93" />
+            <origin xyz="0 0 0" rpy="0 0 0"/>
         </collision>
     </link>
-    <joint name="end_effector_to_arm_ee_adapter" type="fixed">
+    <joint name="new_end_effector_to_arm_ee_adapter" type="fixed">
         <parent link="arm_ee_adapter"/>
-        <child link="end_effector"/>
-        <origin xyz="0.39 -0.13 0.93" rpy="0 0 0"/>
+        <child link="new_end_effector"/>
+        <origin xyz="0 0 0.023" rpy="0 0 0"/>
+    </joint>
+
+    <!-- Pen lying sideways (90 deg to the flange axis). The pen_holder frame sits on the
+         flange axis; its local +Z points along the pen toward the tip. -->
+    <xacro:property name="pen_length" value="0.115"/>  <!-- whole marker -->
+    <xacro:property name="pen_radius" value="0.009"/>  <!-- 18 mm marker -->
+    <xacro:property name="pen_reach"  value="0.079"/>  <!-- flange axis -> pen tip, along the pen -->
+    <xacro:property name="nib_length" value="0.03"/>   <!-- writing end, allowed to touch the table -->
+    <xacro:property name="nib_radius" value="0.005"/>
+
+    <material name="nib_red">
+        <color rgba="0.9 0.1 0.1 1"/>
+    </material>
+
+    <link name="pen_holder">
+        <visual>
+            <geometry>
+                <cylinder length="${pen_length - nib_length}" radius="${pen_radius}"/>
+            </geometry>
+            <origin xyz="0 0 ${pen_reach - nib_length - (pen_length - nib_length)/2}" rpy="0 0 0"/>
+            <material name="camera_black"/>
+        </visual>
+        <collision>
+            <geometry>
+                <cylinder length="${pen_length - nib_length}" radius="${pen_radius + 0.003}"/>
+            </geometry>
+            <origin xyz="0 0 ${pen_reach - nib_length - (pen_length - nib_length)/2}" rpy="0 0 0"/>
+        </collision>
+    </link>
+    <joint name="pen_holder_to_new_end_effector" type="fixed">
+        <parent link="new_end_effector"/>
+        <child link="pen_holder"/>
+        <!-- rpy pi/2 about X: pen points along tool -Y. Use -pi/2 to flip it,
+             or rpy="0 ${pi/2} 0" to point it along tool X instead. -->
+        <origin xyz="0 0.01 0.022" rpy="${pi/2} 0 0"/>
+    </joint>
+
+    <!-- Writing end of the marker. Collides with everything except the table (see SRDF),
+         so it may touch the paper but MoveIt still keeps it away from the camera rig etc. -->
+    <link name="pen_nib">
+        <visual>
+            <geometry>
+                <cylinder length="${nib_length}" radius="${nib_radius}"/>
+            </geometry>
+            <origin xyz="0 0 ${nib_length/2}" rpy="0 0 0"/>
+            <material name="nib_red"/>
+        </visual>
+        <collision>
+            <geometry>
+                <cylinder length="${nib_length}" radius="${nib_radius}"/>
+            </geometry>
+            <origin xyz="0 0 ${nib_length/2}" rpy="0 0 0"/>
+        </collision>
+    </link>
+    <joint name="pen_holder_to_pen_nib" type="fixed">
+        <parent link="pen_holder"/>
+        <child link="pen_nib"/>
+        <origin xyz="0 0 ${pen_reach - nib_length}" rpy="0 0 0"/>
+    </joint>
+
+    <!-- Point at the very end of the pen (TCP) -->
+    <link name="pen_tip"/>
+    <joint name="pen_nib_to_pen_tip" type="fixed">
+        <parent link="pen_nib"/>
+        <child link="pen_tip"/>
+        <origin xyz="0 0 ${nib_length}" rpy="0 0 0"/>
     </joint>
 
 </robot>
