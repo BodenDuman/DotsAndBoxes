@@ -17,7 +17,8 @@ Topics:
 
 Params:
   ~config_dir    path to config folder
-  ~threshold     (80)   gray value below which a pixel counts as ink
+  ~ink_dist      (50)   colour difference from the paper that counts as ink
+                         (any marker colour; paper vs empty edge ~15, pink marker ~100)
   ~min_fraction  (0.7)  share of samples along an edge that must be ink
   ~stable_s      (1.0)  how long a new edge must stay unchanged before it counts
   ~settle_s      (1.5)  pause after the turn switches to the human
@@ -70,7 +71,15 @@ def load_homography(config_dir):
 # ── Edge detection ────────────────────────────────────────────────────────────
 
 
-def ink_fraction(gray, edge, threshold, band=4, n_samples=12):
+def ink_map(warped_bgr):
+    """Per-pixel colour distance from the paper colour (median of the board image).
+    Works for any ink colour: black, blue, red, green all differ from white paper."""
+    img = cv2.GaussianBlur(warped_bgr, (5, 5), 0).astype(np.float32)
+    paper = np.median(img.reshape(-1, 3), axis=0)
+    return np.linalg.norm(img - paper, axis=2)
+
+
+def ink_fraction(dist, edge, ink_dist, band=4, n_samples=12):
     """Share of sample points along the edge that have ink nearby.
 
     Samples only the middle 20-80% (the dots themselves are dark) and looks
@@ -82,19 +91,19 @@ def ink_fraction(gray, edge, threshold, band=4, n_samples=12):
     d = p2 - p1
     side = np.array([-d[1], d[0]]) / np.linalg.norm(d)
     offsets = np.arange(-band, band + 1)[:, None] * side
-    h, w = gray.shape
+    h, w = dist.shape
     hits = 0
     for t in np.linspace(0.2, 0.8, n_samples):
         pts = np.rint(p1 + t * d + offsets).astype(int)
         xs = np.clip(pts[:, 0], 0, w - 1)
         ys = np.clip(pts[:, 1], 0, h - 1)
-        if gray[ys, xs].min() < threshold:
+        if dist[ys, xs].max() > ink_dist:
             hits += 1
     return hits / n_samples
 
 
-def detect_drawn_edges(gray, threshold, min_fraction):
-    return {e for e in ALL_EDGES if ink_fraction(gray, e, threshold) >= min_fraction}
+def detect_drawn_edges(dist, ink_dist, min_fraction):
+    return {e for e in ALL_EDGES if ink_fraction(dist, e, ink_dist) >= min_fraction}
 
 # ── Debug view ────────────────────────────────────────────────────────────────
 
@@ -123,7 +132,7 @@ class VisionNode:
         rospy.init_node("vision_node")
         config_dir = rospy.get_param("~config_dir",
                                      "/home/project26-group6/ros/src/DotsAndBoxes/config")
-        self.threshold = rospy.get_param("~threshold", 80)
+        self.ink_dist = rospy.get_param("~ink_dist", 50)
         self.min_fraction = rospy.get_param("~min_fraction", 0.7)
         self.stable_s = rospy.get_param("~stable_s", 1.0)
         self.settle_s = rospy.get_param("~settle_s", 1.5)
@@ -135,6 +144,7 @@ class VisionNode:
 
         self.known = set()          # edges already on the paper (from the game state)
         self.active = False         # True only during the human's turn
+        self.game = {}              # last /game_state
         self.resume_at = rospy.Time(0)
         self.candidate = None       # set of new edges currently seen
         self.candidate_since = None
@@ -152,6 +162,7 @@ class VisionNode:
             rospy.logerr("Bad /game_state message")
             return
         with self.lock:
+            self.game = s
             for e in s.get("r_edges", []) + s.get("h_edges", []):
                 self.known.add(tuple(e))
             was_active = self.active
@@ -172,8 +183,7 @@ class VisionNode:
 
         # Homography was calibrated on raw (distorted) pixels - do not undistort.
         warped = cv2.warpPerspective(frame, self.H, (BOARD_PX, BOARD_PX))
-        gray = cv2.GaussianBlur(cv2.cvtColor(warped, cv2.COLOR_BGR2GRAY), (5, 5), 0)
-        current = detect_drawn_edges(gray, self.threshold, self.min_fraction)
+        current = detect_drawn_edges(ink_map(warped), self.ink_dist, self.min_fraction)
 
         with self.lock:
             status = self._update(current)
@@ -186,6 +196,9 @@ class VisionNode:
     def _update(self, current):
         """Turn logic. Returns a status line for the debug window."""
         if not self.active:
+            if self.game.get("turn") == "over":
+                return "GAME OVER  robot (O) %d : %d you (X)" % (
+                    self.game.get("r_score", 0), self.game.get("h_score", 0))
             return "waiting (robot's turn / no game)"
         now = rospy.Time.now()
         if now < self.resume_at:

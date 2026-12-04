@@ -37,6 +37,10 @@ Edge message format (JSON in `std_msgs/String`): `{"r1":0,"c1":0,"r2":0,"c2":1}`
 
 If the human completes a box, the turn stays `human`. If the robot completes a box, it plays again before `/robot_done`.
 
+**Box marks:** the robot draws a **circle (O)** in each box it completes (`"boxes"` in `/robot_move`). The human draws a **cross (X)** inside their boxes; keep it inside, away from the lines. At the end, circles against crosses decides the winner.
+
+**Speech:** `game_node` talks through the lab's `tts_piper` node (topic `/say`): a greeting, a hint when you complete a box, and the final score with "Thanks for playing!". Turn it off with `_speak:=false`.
+
 ---
 
 ## 1. Start the robot (terminal 1)
@@ -73,6 +77,11 @@ If the TCP result differs from the URDF pen by more than about 5 mm, update `pen
 rosrun DotsAndBoxes move_robot.py _test_edges:="[[0,0,0,1],[0,0,1,0]]"
 ```
 
+Circle test: draw one edge, then a circle in box (0,0):
+```bash
+rosrun DotsAndBoxes move_robot.py _test_edges:="[[1,0,1,1]]" _test_boxes:="[[0,0]]"
+```
+
 **b) Vision + game, without the robot:**
 ```bash
 rosrun DotsAndBoxes game_node.py
@@ -99,14 +108,16 @@ To restart a game, use fresh paper and restart `game_node` and `vision_node`.
 | move_robot | `_hover_mm` | 30 | Travel height above the paper |
 | | `_draw_mm` | 0 | Pen tip height while drawing (negative = press harder) |
 | | `_speed` / `_draw_speed` | 0.1 / 0.05 | Speed scaling for travel / for drawing |
+| | `_circle_mm` | 12 | Radius of the robot's circle in a completed box |
 | | `_park` | `ready_pen` | SRDF pose to wait in. **Must keep the arm out of the camera view** |
 | | `_confirm` | true | Ask ENTER before moving |
-| vision_node | `_threshold` | 80 | Gray value counted as ink. Raise it for light ink |
+| vision_node | `_ink_dist` | 50 | Colour difference from the paper counted as ink (any marker colour). Lower it if lines are missed, raise it if shadows count as lines |
 | | `_min_fraction` | 0.7 | Share of an edge that must be inked |
 | | `_stable_s` / `_settle_s` | 1.0 / 1.5 | Line must be stable this long / pause after the robot's turn |
 | | `_debug` | false | Show the board view window |
 | game_node | `_think_s` | 3.0 | Thinking time per robot move |
 | | `_max_depth` | 10 | Deepest Minimax search |
+| | `_speak` | true | Say game events out loud (`/say`) |
 
 ## Troubleshooting
 
@@ -118,7 +129,7 @@ To restart a game, use fresh paper and restart `game_node` and `vision_node`.
 | Nodes die with "new node registered with same name" | Two launches started at once. Run only `dots_hardware.launch` |
 | `No module named 'board_frame'` | Scripts listed in `CMakeLists.txt` run through a wrapper in `devel/`. They must add their own folder to `sys.path` (see `move_robot.py`) |
 | Yellow `cam_* ... not part of the same tree` warnings | The camera's TF frames aren't connected to the robot's. Harmless |
-| Vision misses lines / sees lines that aren't there | Adjust `_threshold`, and check the homography with `_debug:=true` |
+| Vision misses lines / sees lines that aren't there | Adjust `_ink_dist`, and check the homography with `_debug:=true` |
 
 ## Tips
 
