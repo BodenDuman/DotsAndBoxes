@@ -3,17 +3,20 @@
 move_robot.py - draws the robot's Dots and Boxes moves on the paper with the pen.
 
 Per edge:  hover above dot A -> lower onto the paper -> straight line to dot B -> lift.
+If the edge completed boxes ("boxes" in the message), a circle is drawn in each one
+(the robot's mark; the human draws crosses).
 Moves that arrive back to back (robot completed a box and plays again) are drawn one
 after another. After the last one the arm goes to the park pose (out of the camera view)
 and /robot_done is published once.
 
 Topics:
-  Sub: /robot_move  std_msgs/String  JSON {"r1":0,"c1":0,"r2":0,"c2":1}
+  Sub: /robot_move  std_msgs/String  JSON {"r1":0,"c1":0,"r2":0,"c2":1, "boxes":[[0,0]]}
   Pub: /robot_done  std_msgs/String  JSON {"edges": [[r1,c1,r2,c2], ...], "failed": [...]}
 
 Usage:
   Test without the game (draws these edges, parks, exits):
     rosrun DotsAndBoxes move_robot.py _test_edges:="[[0,0,0,1],[0,0,1,0]]"
+    rosrun DotsAndBoxes move_robot.py _test_edges:="[[1,0,1,1]]" _test_boxes:="[[0,0]]"
   Game mode:
     rosrun DotsAndBoxes move_robot.py
 
@@ -22,12 +25,15 @@ Params:
   ~draw_mm     (0)     pen tip height while drawing (negative = press into the paper)
   ~speed       (0.1)   velocity/accel scaling for travel moves
   ~draw_speed  (0.05)  velocity/accel scaling for lowering, drawing and lifting
+  ~circle_mm   (12)    radius of the circle drawn in a completed box
   ~park        ("ready_pen")  SRDF named pose that keeps the arm out of the camera view
   ~confirm     (true)  ask ENTER in this terminal before each edge / big move
   ~test_edges  ([])    draw these edges and exit
+  ~test_boxes  ([])    e.g. "[[0,0]]": also draw circles in these boxes (after the edges)
 """
 
 import json
+import math
 import os
 import queue
 import sys
@@ -65,6 +71,7 @@ class MoveRobot:
         self.draw = rospy.get_param("~draw_mm", 0) / 1000.0
         self.speed = rospy.get_param("~speed", 0.1)
         self.draw_speed = rospy.get_param("~draw_speed", 0.05)
+        self.circle_r = rospy.get_param("~circle_mm", 12) / 1000.0
         self.park_name = rospy.get_param("~park", "ready_pen")
         self.confirm = rospy.get_param("~confirm", True)
         if self.draw > 0.005:
@@ -96,11 +103,12 @@ class MoveRobot:
         try:
             d = json.loads(msg.data)
             edge = (int(d["r1"]), int(d["c1"]), int(d["r2"]), int(d["c2"]))
-        except (KeyError, ValueError, TypeError) as exc:
+            boxes = [(int(b[0]), int(b[1])) for b in d.get("boxes", [])]
+        except (KeyError, ValueError, TypeError, IndexError) as exc:
             rospy.logerr("Bad /robot_move message %r: %s", msg.data, exc)
             return
-        rospy.loginfo("Queued robot move %s", edge)
-        self.jobs.put(edge)
+        rospy.loginfo("Queued robot move %s, circles in %s", edge, boxes)
+        self.jobs.put((edge, boxes))
 
     def valid(self, edge):
         r1, c1, r2, c2 = edge
@@ -182,21 +190,57 @@ class MoveRobot:
             self.at_board = False      # force a full plan next time
         return ok
 
-    def draw_batch(self, first_edge):
-        done, failed = [], []
-        edge = first_edge
-        while edge is not None and not rospy.is_shutdown():
+    def draw_circle(self, box):
+        """Circle (robot's mark) in the middle of box (row, col)."""
+        r, c = box
+        if not (0 <= r < self.board.rows and 0 <= c < self.board.cols):
+            rospy.logerr("Box %s is outside the board.", box)
+            return False
+        if self.confirm and not ask("Draw a circle in box (%d,%d)?" % box):
+            return False
+        spacing = (abs(self.board.col_step @ self.board.col_step) ** 0.5
+                   + abs(self.board.row_step @ self.board.row_step) ** 0.5) / 2
+        rad = self.circle_r / spacing                  # radius in dot units
+        cr, cc = r + 0.5, c + 0.5
+
+        def at(angle, height):
+            return self.pose(cr + rad * math.sin(angle), cc + rad * math.cos(angle), height)
+
+        if not self.travel_to(at(0.0, self.hover)):
+            return False
+        self.at_board = True
+        if not self.line([at(0.0, self.draw)], self.draw_speed):
+            return False
+        n = 36                                           # 10 degree steps, 20 deg overlap
+        ok = self.line([at(2 * math.pi * i / n, self.draw) for i in range(1, n + 3)],
+                       self.draw_speed)
+        last = 2 * math.pi * (n + 2) / n if ok else 0.0
+        if not self.line([at(last, self.hover)], self.draw_speed):
+            rospy.logerr("Lift failed - pen may still be on the paper!")
+            self.at_board = False
+        return ok
+
+    def draw_batch(self, first_job):
+        done, failed, failed_boxes = [], [], []
+        job = first_job
+        while job is not None and not rospy.is_shutdown():
+            edge, boxes = job
             (done if self.draw_edge(edge) else failed).append(edge)
+            for box in boxes:
+                if not self.draw_circle(box):
+                    failed_boxes.append(box)
             try:                       # robot scored a box -> more moves follow at once
-                edge = self.jobs.get(timeout=1.0)
+                job = self.jobs.get(timeout=1.0)
             except queue.Empty:
-                edge = None
+                job = None
 
         self.park()
-        for e in failed:
-            rospy.logerr("Edge %s was NOT drawn - draw it by hand.", e)
+        todo = (["edge (%d,%d)-(%d,%d)" % e for e in failed]
+                + ["a circle in box (%d,%d)" % b for b in failed_boxes])
+        for item in todo:
+            rospy.logerr("%s was NOT drawn - draw it by hand.", item)
             try:
-                input("  Draw edge (%d,%d)-(%d,%d) by hand, then ENTER > " % e)
+                input("  Draw %s by hand, then ENTER > " % item)
             except EOFError:
                 rospy.sleep(15.0)
         self.pub_done.publish(json.dumps({"edges": [list(e) for e in done + failed],
@@ -209,11 +253,26 @@ class MoveRobot:
                  self.draw_speed * 100, self.park_name))
         print("Keep a hand on the emergency stop.\n")
 
+        # _test_edges:=... stays on the parameter server after the node exits, so delete
+        # it at once - otherwise the next (game) start would draw the old test edges.
         test = rospy.get_param("~test_edges", [])
-        if test:
-            for e in test[1:]:
-                self.jobs.put(tuple(e))
-            self.draw_batch(tuple(test[0]))
+        if rospy.has_param("~test_edges"):
+            rospy.delete_param("~test_edges")
+        test_boxes = [tuple(b) for b in rospy.get_param("~test_boxes", [])]
+        if rospy.has_param("~test_boxes"):
+            rospy.delete_param("~test_boxes")
+        if test or test_boxes:
+            jobs = [(tuple(e), []) for e in test]
+            if test_boxes:                 # circles are drawn after the last test edge
+                if jobs:
+                    jobs[-1] = (jobs[-1][0], test_boxes)
+                else:
+                    rospy.logerr("_test_boxes needs at least one _test_edges entry.")
+                    jobs = []
+            for j in jobs[1:]:
+                self.jobs.put(j)
+            if jobs:
+                self.draw_batch(jobs[0])
         else:
             rospy.loginfo("Waiting for /robot_move ...")
             while not rospy.is_shutdown():

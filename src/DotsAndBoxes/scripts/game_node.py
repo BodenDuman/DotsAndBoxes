@@ -14,10 +14,15 @@ Topics:
   Sub: /robot_done  std_msgs/String  (from move_robot)
   Pub: /robot_move  std_msgs/String  JSON {"r1":0,"c1":0,"r2":0,"c2":1}
   Pub: /game_state  std_msgs/String  JSON full board state (latched)
+  Pub: /say         std_msgs/String  text for the lab's speech node (tts_piper)
+
+Box marks: the robot draws a CIRCLE in every box it completes (sent as "boxes" in
+/robot_move), the human draws a CROSS. At the end circles vs crosses = robot vs human.
 
 Params:
   ~max_depth  (int, default 10)    deepest Minimax search
   ~think_s    (float, default 3.0) time budget per robot move (iterative deepening)
+  ~speak      (bool, default true) say game events out loud via /say
 """
 
 import json
@@ -54,19 +59,21 @@ BOX_EDGES = {
 
 # ── Board utilities ──────────────────────────────────────────────────────────
 
-def count_new_boxes(edge, claimed_after):
-    """Count boxes completed by this edge. claimed_after must already include edge."""
+def new_boxes(edge, claimed_after):
+    """Boxes (row, col) completed by this edge. claimed_after must already include edge."""
     r1, c1, r2, c2 = edge
-    total = 0
     if r1 == r2:                           # horizontal edge
         candidates = [(r1 - 1, c1), (r1, c1)]
     else:                                  # vertical edge
         candidates = [(r1, c1 - 1), (r1, c1)]
-    for br, bc in candidates:
-        if 0 <= br < ROWS and 0 <= bc < COLS:
-            if all(e in claimed_after for e in BOX_EDGES[(br, bc)]):
-                total += 1
-    return total
+    return [(br, bc) for br, bc in candidates
+            if 0 <= br < ROWS and 0 <= bc < COLS
+            and all(e in claimed_after for e in BOX_EDGES[(br, bc)])]
+
+
+def count_new_boxes(edge, claimed_after):
+    """Count boxes completed by this edge. claimed_after must already include edge."""
+    return len(new_boxes(edge, claimed_after))
 
 
 def _order_moves(available, claimed):
@@ -178,6 +185,8 @@ class GameState:
         self.h_edges = set()
         self.r_score = 0
         self.h_score = 0
+        self.r_boxes = []                  # boxes with a robot circle
+        self.h_boxes = []                  # boxes with a human cross
 
     def apply(self, edge, is_robot):
         """
@@ -187,13 +196,16 @@ class GameState:
         if edge in self.claimed:
             return -1
         self.claimed.add(edge)
-        nb = count_new_boxes(edge, self.claimed)
+        boxes = new_boxes(edge, self.claimed)
+        nb = len(boxes)
         if is_robot:
             self.r_edges.add(edge)
             self.r_score += nb
+            self.r_boxes += boxes
         else:
             self.h_edges.add(edge)
             self.h_score += nb
+            self.h_boxes += boxes
         return nb
 
     def is_over(self):
@@ -213,6 +225,8 @@ class GameState:
             "h_score":   self.h_score,
             "r_edges":   [list(e) for e in self.r_edges],
             "h_edges":   [list(e) for e in self.h_edges],
+            "r_boxes":   [list(b) for b in self.r_boxes],
+            "h_boxes":   [list(b) for b in self.h_boxes],
             "game_over": self.is_over(),
             "winner":    self.winner() if self.is_over() else None,
         }
@@ -226,6 +240,8 @@ class GameLogicNode:
         self.turn      = "human"           # human always goes first
         self.max_depth = rospy.get_param("~max_depth", 10)
         self.think_s   = rospy.get_param("~think_s", 3.0)
+        self.speak     = rospy.get_param("~speak", True)
+        self.pub_say   = rospy.Publisher("/say", String, queue_size=10)
 
         self.pub_move  = rospy.Publisher("/robot_move", String, queue_size=10)
         self.pub_state = rospy.Publisher("/game_state", String, queue_size=10, latch=True)
@@ -237,13 +253,25 @@ class GameLogicNode:
         rospy.sleep(0.5)                   # let subscribers connect
         self._publish_state()
         rospy.loginfo("Game ready - human goes first.")
+        self._say("Let's play dots and boxes. You go first. "
+                  "When you complete a box, draw a cross in it and play again.")
 
     def _publish_state(self):
         self.pub_state.publish(json.dumps(self.state.to_dict(self.turn)))
 
+    def _say(self, text):
+        rospy.loginfo("SAY: %s", text)
+        if self.speak:
+            self.pub_say.publish(text)
+
     def _announce_end(self):
-        rospy.loginfo("Game over — winner: %s  (robot %d vs human %d)",
-                      self.state.winner(), self.state.r_score, self.state.h_score)
+        r, h = self.state.r_score, self.state.h_score
+        rospy.loginfo("Game over — winner: %s  (robot %d circles vs human %d crosses)",
+                      self.state.winner(), r, h)
+        result = {"robot": "I win!", "human": "You win, congratulations!",
+                  "draw": "It's a draw!"}[self.state.winner()]
+        self._say("The game is over. I have %d circles and you have %d crosses. %s "
+                  "Thanks for playing!" % (r, h, result))
 
     def _do_robot_turn(self):
         """Plays until the robot stops scoring. Turn stays 'robot' until /robot_done."""
@@ -252,10 +280,14 @@ class GameLogicNode:
             edge, depth = best_move(frozenset(self.state.claimed),
                                     self.state.r_score, self.state.h_score,
                                     self.max_depth, self.think_s)
+            before = len(self.state.r_boxes)
             nb = self.state.apply(edge, is_robot=True)
-            rospy.loginfo("Robot plays %s  (boxes: %d, depth %d, %.1f s)",
-                          edge_to_dict(edge), nb, depth, time.monotonic() - t)
-            self.pub_move.publish(json.dumps(edge_to_dict(edge)))
+            boxes = self.state.r_boxes[before:]
+            rospy.loginfo("Robot plays %s  (boxes: %s, depth %d, %.1f s)",
+                          edge_to_dict(edge), boxes, depth, time.monotonic() - t)
+            move = edge_to_dict(edge)
+            move["boxes"] = [list(b) for b in boxes]   # move_robot draws a circle in each
+            self.pub_move.publish(json.dumps(move))
             if nb == 0 or self.state.is_over():
                 break
         self._publish_state()              # turn == "robot" while it draws
@@ -300,6 +332,8 @@ class GameLogicNode:
 
         if nb > 0:
             rospy.loginfo("Human completed a box — play again!")
+            self._say("Nice box! Draw a cross in it and play again." if nb == 1 else
+                      "Two boxes! Draw a cross in each and play again.")
             self._publish_state()          # still "human": vision keeps watching
             return
 
