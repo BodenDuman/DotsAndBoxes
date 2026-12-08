@@ -1,0 +1,38 @@
+<?xml version="1.0"?>
+<!-- Starts one Dots and Boxes game: robot drawing + game logic + vision.
+
+     First start the robot in its own terminal (keep it running between games):
+         roslaunch DotsAndBoxes dots_hardware.launch
+     Then, with fresh paper on the board:
+         roslaunch DotsAndBoxes game.launch
+     New game: Ctrl+C this launch, put on fresh paper, launch it again.
+
+     Options (example: roslaunch DotsAndBoxes game.launch speak:=false think_s:=5):
+       confirm  ask ENTER (in this terminal) before every robot move   default false
+       debug    show the vision window                                 default true
+       speak    say game events through tts_piper (/say)               default true
+       think_s  robot thinking time per move, seconds                  default 3.0
+       park     SRDF pose the arm waits in (must keep the camera view clear)
+-->
+<launch>
+    <arg name="confirm" default="false" />
+    <arg name="debug"   default="true" />
+    <arg name="speak"   default="true" />
+    <arg name="think_s" default="3.0" />
+    <arg name="park"    default="ready_pen" />
+
+    <!-- Robot first, so it is ready before the game can send a move. -->
+    <node pkg="DotsAndBoxes" type="move_robot.py" name="move_robot" output="screen" required="true">
+        <param name="confirm" value="$(arg confirm)" />
+        <param name="park"    value="$(arg park)" />
+    </node>
+
+    <node pkg="DotsAndBoxes" type="game_node.py" name="game_logic_node" output="screen">
+        <param name="think_s" value="$(arg think_s)" />
+        <param name="speak"   value="$(arg speak)" />
+    </node>
+
+    <node pkg="DotsAndBoxes" type="vision_node.py" name="vision_node" output="screen">
+        <param name="debug" value="$(arg debug)" />
+    </node>
+</launch>

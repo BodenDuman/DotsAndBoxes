@@ -22,9 +22,12 @@ Params:
   ~min_fraction  (0.7)  share of samples along an edge that must be ink
   ~stable_s      (1.0)  how long a new edge must stay unchanged before it counts
   ~settle_s      (1.5)  pause after the turn switches to the human
+  ~blob_px       (15)   anything thicker than this (hand, marker, shadow) over the
+                         board pauses detection; lines/dots/X/O are ~5-10 px thick
   ~debug         (False) show the board view window
 """
 
+import itertools
 import json
 import os
 import threading
@@ -61,6 +64,35 @@ def all_edges():
 
 
 ALL_EDGES = all_edges()
+
+
+def completes_box(edge, claimed):
+    """True if `edge` closes a box. `claimed` must already contain `edge`."""
+    r1, c1, r2, c2 = edge
+    boxes = [(r1 - 1, c1), (r1, c1)] if r1 == r2 else [(r1, c1 - 1), (r1, c1)]
+    for r, c in boxes:
+        if 0 <= r < ROWS and 0 <= c < COLS and all(e in claimed for e in [
+                (r, c, r, c + 1), (r + 1, c, r + 1, c + 1),
+                (r, c, r + 1, c), (r, c + 1, r + 1, c + 1)]):
+            return True
+    return False
+
+
+def chain_order(new, known, max_len=4):
+    """Several new lines seen at once: the human completed boxes and kept playing
+    before vision caught each line. Return an order in which every line except the
+    last completes a box (a legal sequence of turns), or None if there is none."""
+    if len(new) > max_len:
+        return None
+    for order in itertools.permutations(sorted(new)):
+        claimed = set(known)
+        for i, e in enumerate(order):
+            claimed.add(e)
+            if i < len(order) - 1 and not completes_box(e, claimed):
+                break
+        else:
+            return list(order)
+    return None
 
 
 def load_homography(config_dir):
@@ -102,6 +134,15 @@ def ink_fraction(dist, edge, ink_dist, band=4, n_samples=12):
     return hits / n_samples
 
 
+def hand_over_board(dist, ink_dist, blob_px, min_area=150):
+    """True if something thick (hand, marker, arm, shadow) is over the dot area.
+    Thin marks (lines, dots, crosses, circles) vanish under a blob_px opening."""
+    a, b = MARGIN - 15, BOARD_PX - MARGIN + 15
+    mask = (dist[a:b, a:b] > ink_dist).astype(np.uint8)
+    thick = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((blob_px, blob_px), np.uint8))
+    return int(thick.sum()) > min_area
+
+
 def detect_drawn_edges(dist, ink_dist, min_fraction):
     return {e for e in ALL_EDGES if ink_fraction(dist, e, ink_dist) >= min_fraction}
 
@@ -136,6 +177,7 @@ class VisionNode:
         self.min_fraction = rospy.get_param("~min_fraction", 0.7)
         self.stable_s = rospy.get_param("~stable_s", 1.0)
         self.settle_s = rospy.get_param("~settle_s", 1.5)
+        self.blob_px = rospy.get_param("~blob_px", 15)
         self.debug = rospy.get_param("~debug", False)
 
         self.H = load_homography(config_dir)
@@ -183,17 +225,19 @@ class VisionNode:
 
         # Homography was calibrated on raw (distorted) pixels - do not undistort.
         warped = cv2.warpPerspective(frame, self.H, (BOARD_PX, BOARD_PX))
-        current = detect_drawn_edges(ink_map(warped), self.ink_dist, self.min_fraction)
+        dist = ink_map(warped)
+        current = detect_drawn_edges(dist, self.ink_dist, self.min_fraction)
+        hand = hand_over_board(dist, self.ink_dist, self.blob_px)
 
         with self.lock:
-            status = self._update(current)
+            status = self._update(current, hand)
             known = set(self.known)
 
         if self.debug:
             cv2.imshow("Vision", draw_debug(warped, known, current, status))
             cv2.waitKey(1)
 
-    def _update(self, current):
+    def _update(self, current, hand=False):
         """Turn logic. Returns a status line for the debug window."""
         if not self.active:
             if self.game.get("turn") == "over":
@@ -204,6 +248,10 @@ class VisionNode:
         if now < self.resume_at:
             return "settling..."
 
+        if hand:                       # never judge while a hand/marker is over the board
+            self.candidate = None
+            return "hand over the board - waiting"
+
         new = frozenset(current - self.known)
         if new != self.candidate:
             self.candidate, self.candidate_since = new, now
@@ -213,19 +261,22 @@ class VisionNode:
         if (now - self.candidate_since).to_sec() < self.stable_s:
             return "checking %d new..." % len(new)
 
-        if len(new) > 1:
+        order = [next(iter(new))] if len(new) == 1 else chain_order(new, self.known)
+        if order is None:
             rospy.logwarn_throttle(5, "%d new edges seen %s - hand over the board, or more "
                                    "than one line drawn? Waiting.", len(new), sorted(new))
             return "%d new edges - waiting" % len(new)
+        if len(order) > 1:
+            rospy.loginfo("%d new lines at once - box chain, sending them in order.", len(order))
 
-        edge = next(iter(new))
-        data = json.dumps({"r1": edge[0], "c1": edge[1], "r2": edge[2], "c2": edge[3]})
-        self.pub.publish(data)
-        rospy.loginfo("Human move detected: %s", data)
-        self.known.add(edge)
+        for edge in order:             # same topic -> game_node gets them in this order
+            data = json.dumps({"r1": edge[0], "c1": edge[1], "r2": edge[2], "c2": edge[3]})
+            self.pub.publish(data)
+            rospy.loginfo("Human move detected: %s", data)
+            self.known.add(edge)
         self.active = False            # wait for game_node's next /game_state
         self.candidate = None
-        return "sent move"
+        return "sent move" if len(order) == 1 else "sent %d moves" % len(order)
 
     def spin(self):
         rospy.spin()

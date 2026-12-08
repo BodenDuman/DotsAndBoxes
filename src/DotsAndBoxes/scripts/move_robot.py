@@ -27,6 +27,8 @@ Params:
   ~draw_speed  (0.05)  velocity/accel scaling for lowering, drawing and lifting
   ~circle_mm   (12)    radius of the circle drawn in a completed box
   ~park        ("ready_pen")  SRDF named pose that keeps the arm out of the camera view
+  ~max_joint_deg (120) refuse any motion that turns a joint further than this
+                       (stops the planner from choosing a far-away arm configuration)
   ~confirm     (true)  ask ENTER in this terminal before each edge / big move
   ~test_edges  ([])    draw these edges and exit
   ~test_boxes  ([])    e.g. "[[0,0]]": also draw circles in these boxes (after the edges)
@@ -74,6 +76,7 @@ class MoveRobot:
         self.circle_r = rospy.get_param("~circle_mm", 12) / 1000.0
         self.park_name = rospy.get_param("~park", "ready_pen")
         self.confirm = rospy.get_param("~confirm", True)
+        self.max_turn = math.radians(rospy.get_param("~max_joint_deg", 120))
         if self.draw > 0.005:
             rospy.logwarn("draw_mm=%.1f: the pen will not touch the paper.", self.draw * 1000)
 
@@ -128,6 +131,24 @@ class MoveRobot:
         ps = self.board.tool_pose(row, col, height)
         return self.tf_buf.transform(ps, self.planning_frame, rospy.Duration(1.0)).pose
 
+    @staticmethod
+    def joint_turn(traj):
+        """Largest distance (rad) any joint moves away from its start during traj."""
+        pts = traj.joint_trajectory.points
+        if not pts:
+            return 0.0
+        start = pts[0].positions
+        return max(abs(q - q0) for p in pts for q, q0 in zip(p.positions, start))
+
+    def safe(self, traj, what):
+        """Safety check before ANY motion: no joint may swing further than max_joint_deg."""
+        turn = self.joint_turn(traj)
+        if turn > self.max_turn:
+            rospy.logerr("REFUSED %s: a joint would turn %.0f deg (limit %.0f). Not moving.",
+                         what, math.degrees(turn), math.degrees(self.max_turn))
+            return False
+        return True
+
     def execute(self, traj):
         ok = self.group.execute(traj, wait=True)
         self.group.stop()
@@ -139,27 +160,52 @@ class MoveRobot:
         if fraction < 0.999:
             rospy.logwarn("Straight-line path only %.0f%% feasible.", fraction * 100)
             return False
+        if not self.safe(traj, "straight line"):
+            return False
         traj = self.group.retime_trajectory(self.group.get_current_state(), traj,
                                             velocity_scaling_factor=speed,
                                             acceleration_scaling_factor=speed)
         return self.execute(traj)
 
-    def plan_and_go(self, what):
-        ok, traj, _, _ = self.group.plan()
-        self.group.clear_pose_targets()
-        if not ok:
-            rospy.logerr("Planning to %s failed.", what)
-            return False
-        if self.confirm and not ask("  Plan to %s shown in RViz. Execute?" % what):
-            return False
-        return self.execute(traj)
+    def plan_and_go(self, what, tries=3):
+        """Plan to the joint target already set; replan if the plan swings a joint too far."""
+        for i in range(tries):
+            ok, traj, _, _ = self.group.plan()
+            if not ok:
+                rospy.logwarn("Planning to %s failed (try %d/%d).", what, i + 1, tries)
+                continue
+            if not self.safe(traj, "plan to %s (try %d/%d)" % (what, i + 1, tries)):
+                continue
+            if self.confirm and not ask("  Plan to %s shown in RViz. Execute?" % what):
+                return False
+            return self.execute(traj)
+        rospy.logerr("No safe plan to %s.", what)
+        return False
 
     def travel_to(self, target):
-        """Go to a hover pose: straight across the board if already there, else plan."""
+        """Go to a hover pose: straight across the board if already there, else plan.
+
+        For planning, the target pose is first turned into joint angles with the arm's
+        CURRENT joints as the starting guess, so the nearest arm configuration is used
+        (not e.g. wrist 3 at -350 deg instead of +10 deg)."""
         if self.at_board and self.line([target], self.speed):
             return True
-        self.group.set_pose_target(target)
-        return self.plan_and_go("hover")
+        current = self.group.get_current_joint_values()
+        for i in range(3):
+            self.group.set_joint_value_target(current)          # IK seed = where we are now
+            try:
+                self.group.set_joint_value_target(target, self.board.tool_frame, False)
+            except moveit_commander.MoveItCommanderException as exc:
+                rospy.logwarn("No IK solution for hover (try %d/3): %s", i + 1, exc)
+                continue
+            goal = self.group.get_joint_value_target()
+            turn = max(abs(g - c) for g, c in zip(goal, current))
+            if turn <= self.max_turn:
+                return self.plan_and_go("hover")
+            rospy.logwarn("IK picked a far configuration (%.0f deg away) - retrying.",
+                          math.degrees(turn))
+        rospy.logerr("No nearby arm configuration for the hover pose.")
+        return False
 
     def park(self):
         self.group.set_named_target(self.park_name)

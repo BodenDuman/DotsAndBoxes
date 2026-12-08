@@ -89,17 +89,27 @@ rosrun DotsAndBoxes vision_node.py _debug:=true
 ```
 Draw a line. It turns **red** in the debug window, then the log shows `Human move detected`. The game then plays a robot move, which nobody draws here.
 
-## 4. Play a game (one terminal each, robot launch already running)
+## 4. Play a game
+
+With the robot launch (step 1) running and **fresh paper** on the board:
 
 ```bash
-rosrun DotsAndBoxes game_node.py
-rosrun DotsAndBoxes vision_node.py _debug:=true
-rosrun DotsAndBoxes move_robot.py
+roslaunch DotsAndBoxes game.launch
 ```
 
-`move_robot` asks for **ENTER** in its terminal before every edge and planned move. Once you trust it, add `_confirm:=false`. If the robot can't draw an edge, it asks you to draw it by hand and press ENTER, so the game stays in sync with the paper.
+This starts `move_robot`, `game_node` and `vision_node` together. The robot greets you, and the vision window shows `your turn`.
 
-To restart a game, use fresh paper and restart `game_node` and `vision_node`.
+- **New game:** Ctrl+C `game.launch`, put on fresh paper, launch it again. `dots_hardware.launch` keeps running.
+- Options: `confirm:=true` (ENTER before each robot move), `debug:=false` (no vision window), `speak:=false`, `think_s:=5`, `park:=setup_position`.
+- If the robot can't draw an edge or a circle, it logs `... was NOT drawn - draw it by hand`. Draw it, then press ENTER in the launch terminal; it continues by itself after 15 s.
+
+Or start the three nodes in separate terminals (useful for debugging):
+
+```bash
+rosrun DotsAndBoxes move_robot.py          # asks ENTER before every move; _confirm:=false to skip
+rosrun DotsAndBoxes game_node.py
+rosrun DotsAndBoxes vision_node.py _debug:=true
+```
 
 ## Parameters
 
@@ -109,11 +119,13 @@ To restart a game, use fresh paper and restart `game_node` and `vision_node`.
 | | `_draw_mm` | 0 | Pen tip height while drawing (negative = press harder) |
 | | `_speed` / `_draw_speed` | 0.1 / 0.05 | Speed scaling for travel / for drawing |
 | | `_circle_mm` | 12 | Radius of the robot's circle in a completed box |
+| | `_max_joint_deg` | 120 | Refuse any motion that turns a joint further (no 360° swings) |
 | | `_park` | `ready_pen` | SRDF pose to wait in. **Must keep the arm out of the camera view** |
 | | `_confirm` | true | Ask ENTER before moving |
 | vision_node | `_ink_dist` | 50 | Colour difference from the paper counted as ink (any marker colour). Lower it if lines are missed, raise it if shadows count as lines |
 | | `_min_fraction` | 0.7 | Share of an edge that must be inked |
 | | `_stable_s` / `_settle_s` | 1.0 / 1.5 | Line must be stable this long / pause after the robot's turn |
+| | `_blob_px` | 15 | Anything thicker (hand, marker, shadow) over the board pauses detection |
 | | `_debug` | false | Show the board view window |
 | game_node | `_think_s` | 3.0 | Thinking time per robot move |
 | | `_max_depth` | 10 | Deepest Minimax search |
@@ -143,8 +155,10 @@ Paste the output into `cu_ur5e.srdf`, rename it, and restart the launch.
 
 ## Still to do
 
-- [ ] Test `move_robot.py` on the real robot (test edges first)
-- [ ] Test vision + game, and tune `_threshold`
-- [ ] Check that the park pose `ready_pen` keeps the camera view clear
-- [ ] Play a full game
-- [ ] One launch file for game + vision + robot (last step)
+- [x] Test `move_robot.py` on the real robot (test edges first)
+- [x] Test vision + game (colour-distance ink detection)
+- [x] Check that the park pose `ready_pen` keeps the camera view clear
+- [x] Play a full game
+- [x] One launch file for game + vision + robot (`game.launch`)
+- [ ] Test `game.launch` on the robot
+- [ ] Record a demo video
