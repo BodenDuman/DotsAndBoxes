@@ -14,6 +14,7 @@ Usage:
     _speed:=0.1        velocity/acceleration scaling
 """
 
+import math
 import sys
 
 import moveit_commander
@@ -40,6 +41,7 @@ class HoverTest:
         self.hover = rospy.get_param("~hover_mm", 30) / 1000.0
         self.approach = rospy.get_param("~approach_mm", 5) / 1000.0
         self.speed = rospy.get_param("~speed", 0.1)
+        self.max_turn = math.radians(rospy.get_param("~max_joint_deg", 120))
         if self.approach < 0:
             raise ValueError("approach_mm must be >= 0 (this test never pushes into the paper)")
 
@@ -59,23 +61,61 @@ class HoverTest:
     def to_planning(self, ps):
         return self.tf_buf.transform(ps, self.planning_frame, rospy.Duration(1.0)).pose
 
+    @staticmethod
+    def joint_turn(traj):
+        """Largest distance (rad) any joint moves away from its start during traj."""
+        pts = traj.joint_trajectory.points
+        if not pts:
+            return 0.0
+        start = pts[0].positions
+        return max(abs(q - q0) for p in pts for q, q0 in zip(p.positions, start))
+
+    def safe(self, traj, what):
+        """No joint may swing further than max_joint_deg (no 360 deg twists)."""
+        turn = self.joint_turn(traj)
+        if turn > self.max_turn:
+            rospy.logerr("REFUSED %s: a joint would turn %.0f deg (limit %.0f). Not moving.",
+                         what, math.degrees(turn), math.degrees(self.max_turn))
+            return False
+        return True
+
     def move_to(self, ps):
-        self.group.set_pose_target(ps)
-        ok, traj, _, _ = self.group.plan()
-        self.group.clear_pose_targets()
-        if not ok:
-            rospy.logerr("Planning failed.")
-            return False
-        if ask("  Plan shown in RViz. Execute?") != "go":
-            return False
-        ok = self.group.execute(traj, wait=True)
-        self.group.stop()
-        return ok
+        """Plan to the hover pose using the arm configuration NEAREST to the current one."""
+        target = self.to_planning(ps)
+        current = self.group.get_current_joint_values()
+        for i in range(3):
+            self.group.set_joint_value_target(current)          # IK seed = where we are now
+            try:
+                self.group.set_joint_value_target(target, self.board.tool_frame, False)
+            except moveit_commander.MoveItCommanderException as exc:
+                rospy.logwarn("No IK solution (try %d/3): %s", i + 1, exc)
+                continue
+            goal = self.group.get_joint_value_target()
+            far = max(abs(g - c) for g, c in zip(goal, current))
+            if far > self.max_turn:
+                rospy.logwarn("IK picked a far configuration (%.0f deg away) - retrying.",
+                              math.degrees(far))
+                continue
+            ok, traj, _, _ = self.group.plan()
+            if not ok:
+                rospy.logwarn("Planning failed (try %d/3).", i + 1)
+                continue
+            if not self.safe(traj, "plan (try %d/3)" % (i + 1)):
+                continue
+            if ask("  Plan shown in RViz. Execute?") != "go":
+                return False
+            ok = self.group.execute(traj, wait=True)
+            self.group.stop()
+            return ok
+        rospy.logerr("No safe plan to the hover pose.")
+        return False
 
     def straight_to(self, ps):
         traj, fraction = self.group.compute_cartesian_path([self.to_planning(ps)], 0.005)
         if fraction < 0.999:
             rospy.logerr("Straight-line path only %.0f%% feasible.", fraction * 100)
+            return False
+        if not self.safe(traj, "straight line"):
             return False
         traj = self.group.retime_trajectory(self.group.get_current_state(), traj,
                                             velocity_scaling_factor=self.speed,
